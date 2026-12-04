@@ -83,6 +83,7 @@ export interface FabricPreset {
   sheen: number;
   sheenRoughness: number;
   sheenColor: string;
+  specularIntensity?: number;
   normalScale: number;
   repeat: number;
   colorFilter?: string;

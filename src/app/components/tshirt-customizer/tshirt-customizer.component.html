@@ -327,7 +327,16 @@
           <div class="dropzone-text">
             <strong>Click to upload</strong> or drag & drop texture
           </div>
-          <div class="dropzone-hint">PNG, JPG, WebP (Square tiles or 16:9 sublimation atlases)</div>
+          <div class="dropzone-hint">PNG, JPG, WebP • Min 512×512 px (1024×1024+ recommended)</div>
+        </div>
+
+        <!-- Texture Upload Validation Error -->
+        <div class="texture-upload-error" *ngIf="textureUploadError" role="alert">
+          <div class="error-msg-content">
+            <span class="error-msg-icon">⚠️</span>
+            <span class="error-msg-text">{{ textureUploadError }}</span>
+          </div>
+          <button type="button" class="dismiss-error-btn" (click)="dismissTextureUploadError()" title="Dismiss">✕</button>
         </div>
 
         <!-- Custom Texture Controls (Active Upload) -->
@@ -336,6 +345,7 @@
             <img [src]="uploadedCustomTextureUrl" class="custom-tex-thumb" alt="Custom texture" />
             <div class="custom-tex-info">
               <span class="custom-tex-name">{{ uploadedCustomTextureName }}</span>
+              <span class="custom-tex-dims" *ngIf="uploadedCustomTextureQualityLabel">{{ uploadedCustomTextureQualityLabel }}</span>
               <span class="custom-tex-mode-badge" [class.atlas]="customTextureMode === 'atlas'">
                 {{ customTextureMode === 'atlas' ? 'Garment Pattern' : 'Repeating Tile' }}
               </span>

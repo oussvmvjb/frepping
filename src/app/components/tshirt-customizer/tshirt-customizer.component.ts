@@ -166,12 +166,15 @@ export class TshirtCustomizerComponent implements OnInit, AfterViewInit, OnDestr
   activePreset: FabricPreset = FABRIC_PRESETS[0];
 
   // ── Texture Switcher (Default: Clean White Cotton) ────────────────────────
+  private readonly cleanWhiteSwatchThumb =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+
   textureSwatches: { id: string; label: string; thumb: string; url: string | null }[] = [
     {
       id: 'white-fabric',
       label: 'White Cotton',
-      thumb: 'assets/t-shirt/textures/fabric-white.jpg',
-      url: 'assets/t-shirt/textures/fabric-white.jpg'
+      thumb: this.cleanWhiteSwatchThumb,
+      url: 'procedural://clean-white'
     },
     {
       id: 'neon-waves',
@@ -193,6 +196,9 @@ export class TshirtCustomizerComponent implements OnInit, AfterViewInit, OnDestr
   isDraggingTextureFile = false;
   uploadedCustomTextureUrl: string | null = null;
   uploadedCustomTextureName = '';
+  uploadedCustomTextureDims: { width: number; height: number } | null = null;
+  uploadedCustomTextureQualityLabel = '';
+  textureUploadError: string | null = null;
   customTextureMode: 'atlas' | 'tile' = 'atlas';
 
   // Uploaded Decals / Logo Management & Text Stickers
@@ -471,64 +477,48 @@ export class TshirtCustomizerComponent implements OnInit, AfterViewInit, OnDestr
     }
 
     const modelUrl = this.highModelPath;
-    const basePath = this.texturesPath.endsWith('/') ? this.texturesPath : this.texturesPath + '/';
+    const initialPreset =
+      this.fabricPresets.find((p) => p.id === this.config.fabricPresetId) || this.fabricPresets[0];
 
-    const diffuseUrl = basePath + 'fabric-white.jpg'; // Default white fabric texture
-    const normalUrl = basePath + 'FuseModel_Body_Normal.png';
-    const glossUrl = basePath + 'FuseModel_Body_Gloss.png';
-    const opacityUrl = basePath + 'FuseModel_Body_Opacity.png';
-    const specularUrl = basePath + 'FuseModel_Body_Specular.png';
+    this.loadingProgress = 45;
+    this.loadingStep = 'Generating clean cotton fabric channels...';
+    this.cdr.detectChanges();
 
-    Promise.all([
-      this.textureService.loadTexture(diffuseUrl, true),
-      this.textureService.loadTexture(normalUrl, false),
-      this.textureService.loadTexture(glossUrl, false),
-      this.textureService.loadTexture(opacityUrl, false),
-      this.textureService.loadTexture(specularUrl, false)
-    ])
-      .then(([diffuseTex, normalTex, glossTex, opacityTex, specularTex]) => {
-        this.loadingProgress = 55;
-        this.loadingStep = 'Generating PBR roughness & fabric channels...';
-        this.cdr.detectChanges();
+    // Use clean solid-white diffuse + subtle procedural cotton micro-weave normal map
+    // (Avoid FuseModel_Body_* human character maps and noisy paper textures on the T-shirt)
+    const diffuseTex = this.textureService.getCleanWhiteTexture();
+    const normalTex = this.textureService.generateProceduralWeaveNormal(initialPreset.id);
 
-        const roughnessTex = this.textureService.createRoughnessFromGloss(glossTex);
+    this.materialService.setBaseTextures({
+      diffuse: diffuseTex,
+      normal: normalTex,
+      roughness: null,
+      opacity: null,
+      specular: null,
+      usePresetNormal: true
+    });
 
-        this.materialService.setBaseTextures({
-          diffuse: diffuseTex,
-          normal: normalTex,
-          roughness: roughnessTex,
-          opacity: opacityTex,
-          specular: specularTex
-        });
+    const fbxLoader = new FBXLoader();
+    this.loadingStep = 'Processing FBX geometry...';
 
-        const fbxLoader = new FBXLoader();
-        this.loadingStep = 'Processing FBX geometry...';
-
-        fbxLoader.load(
-          modelUrl,
-          (fbx) => {
-            this.setupGarmentMesh(fbx);
-          },
-          (xhr) => {
-            if (xhr.lengthComputable && xhr.total > 0) {
-              this.loadingProgress = 60 + Math.round((xhr.loaded / xhr.total) * 35);
-              this.cdr.detectChanges();
-            }
-          },
-          (err) => {
-            console.error('FBX Load Error:', err);
-            this.isLoading = false;
-            this.errorMessage = `Failed to load 3D model: ${err.message || 'Check asset paths'}`;
-            this.cdr.detectChanges();
-          }
-        );
-      })
-      .catch((err) => {
-        console.error('Texture load error:', err);
+    fbxLoader.load(
+      modelUrl,
+      (fbx) => {
+        this.setupGarmentMesh(fbx);
+      },
+      (xhr) => {
+        if (xhr.lengthComputable && xhr.total > 0) {
+          this.loadingProgress = 50 + Math.round((xhr.loaded / xhr.total) * 45);
+          this.cdr.detectChanges();
+        }
+      },
+      (err) => {
+        console.error('FBX Load Error:', err);
         this.isLoading = false;
-        this.errorMessage = `Error loading textures: ${err.message || 'Check texture folder'}`;
+        this.errorMessage = `Failed to load 3D model: ${err.message || 'Check asset paths'}`;
         this.cdr.detectChanges();
-      });
+      }
+    );
   }
 
   private setupGarmentMesh(fbx: THREE.Group): void {
@@ -545,26 +535,7 @@ export class TshirtCustomizerComponent implements OnInit, AfterViewInit, OnDestr
     }
 
     const mesh = foundMesh as THREE.Mesh;
-    const geometry = mesh.geometry.clone();
-
-    // Preserve original raw UVs
-    if (geometry.attributes['uv']) {
-      geometry.userData['rawUV'] = (geometry.attributes['uv'] as THREE.BufferAttribute).clone();
-      if (this.activeGarment === 'hoodie') {
-        geometry.userData['atlasUV'] = (geometry.attributes['uv'] as THREE.BufferAttribute).clone();
-      } else if (this.useGlbModel) {
-        // The GLB has baked sewing-pattern atlas UVs
-        geometry.userData['atlasUV'] = (geometry.attributes['uv'] as THREE.BufferAttribute).clone();
-      } else {
-        // Generate garment atlas UVs before center/scale so 3D coordinates reflect original FBX geometry
-        const atlasUV = this.textureService.generateGarmentAtlasUV(geometry);
-        geometry.userData['atlasUV'] = atlasUV;
-      }
-
-      if (this.activeTextureId === 'neon-waves' || this.useGlbModel || this.activeGarment === 'hoodie') {
-        geometry.attributes['uv'] = geometry.userData['atlasUV'];
-      }
-    }
+    let geometry = mesh.geometry.clone();
 
     geometry.computeVertexNormals();
     geometry.center();
@@ -581,6 +552,28 @@ export class TshirtCustomizerComponent implements OnInit, AfterViewInit, OnDestr
     geometry.computeBoundingBox();
     geometry.computeBoundingSphere();
     geometry.computeVertexNormals();
+
+    if (this.activeGarment === 'hoodie') {
+      // Build clean, seam-aware continuous rawUV & atlasUV for the sculpted hoodie
+      // while preserving original fragmented UVs as userData['bakedUV'] for Original Fleece.
+      geometry = this.textureService.prepareHoodieGeometry(geometry);
+    } else if (geometry.attributes['uv']) {
+      // Preserve original T-shirt raw UVs and generate sewing-pattern atlas UVs
+      geometry.userData['rawUV'] = (geometry.attributes['uv'] as THREE.BufferAttribute).clone();
+      if (this.useGlbModel) {
+        geometry.userData['atlasUV'] = (geometry.attributes['uv'] as THREE.BufferAttribute).clone();
+      } else {
+        // Restore un-centered/un-scaled raw coordinates for atlas mapping by regenerating on clone
+        const preScaleGeom = mesh.geometry.clone();
+        const atlasUV = this.textureService.generateGarmentAtlasUV(preScaleGeom);
+        preScaleGeom.dispose();
+        geometry.userData['atlasUV'] = atlasUV;
+      }
+
+      if (this.activeTextureId === 'neon-waves' || this.useGlbModel) {
+        geometry.attributes['uv'] = geometry.userData['atlasUV'];
+      }
+    }
 
     mesh.geometry = geometry;
 
@@ -599,12 +592,18 @@ export class TshirtCustomizerComponent implements OnInit, AfterViewInit, OnDestr
 
     // Register target mesh with print service for surface-conforming decals
     const normalTex = this.materialService.getBaseNormalTexture();
-    this.printService.setTargetMesh(this.tshirtMesh, normalTex);
+    const initialPreset =
+      this.fabricPresets.find((p) => p.id === this.config.fabricPresetId) || this.fabricPresets[0];
+    this.printService.setTargetMesh(
+      this.tshirtMesh,
+      normalTex,
+      this.config.fabricCustomNormalScale ?? initialPreset.normalScale
+    );
 
     // Re-apply active customizations (color, size, fit, decals, fabric)
     this.applyAllCustomizations();
 
-    // Apply the active texture swatch (e.g. Neon Waves on Atlas GLB)
+    // Apply the active texture swatch (e.g. Clean White Cotton by default)
     const initialSwatch = this.textureSwatches.find((s) => s.id === this.activeTextureId) || this.textureSwatches[0];
     if (initialSwatch) {
       this.switchTexture(initialSwatch);
@@ -633,79 +632,63 @@ export class TshirtCustomizerComponent implements OnInit, AfterViewInit, OnDestr
       this.tshirtMesh = null;
     }
 
-    const basePath = this.texturesPath.endsWith('/') ? this.texturesPath : this.texturesPath + '/';
-    const diffuseUrl = basePath + 'fabric-white.jpg';
-    const normalUrl  = basePath + 'FuseModel_Body_Normal.png';
-    const glossUrl   = basePath + 'FuseModel_Body_Gloss.png';
-    const opacityUrl = basePath + 'FuseModel_Body_Opacity.png';
-    const specularUrl = basePath + 'FuseModel_Body_Specular.png';
+    const initialPreset =
+      this.fabricPresets.find((p) => p.id === this.config.fabricPresetId) || this.fabricPresets[0];
+    const diffuseTex = this.textureService.getCleanWhiteTexture();
+    const normalTex = this.textureService.generateProceduralWeaveNormal(initialPreset.id);
 
-    // Load PBR textures in parallel with the GLB
-    Promise.all([
-      this.textureService.loadTexture(diffuseUrl, true).catch(() => null),
-      this.textureService.loadTexture(normalUrl, false).catch(() => null),
-      this.textureService.loadTexture(glossUrl, false).catch(() => null),
-      this.textureService.loadTexture(opacityUrl, false).catch(() => null),
-      this.textureService.loadTexture(specularUrl, false).catch(() => null)
-    ]).then(([diffuseTex, normalTex, glossTex, opacityTex, specularTex]) => {
-      this.loadingProgress = 45;
-      this.loadingStep = 'Parsing GLB geometry...';
-      this.cdr.detectChanges();
+    this.materialService.setBaseTextures({
+      diffuse: diffuseTex,
+      normal: normalTex,
+      roughness: null,
+      opacity: null,
+      specular: null,
+      usePresetNormal: true
+    });
 
-      const roughnessTex = glossTex
-        ? this.textureService.createRoughnessFromGloss(glossTex as THREE.Texture)
-        : null;
+    this.loadingProgress = 45;
+    this.loadingStep = 'Parsing GLB geometry...';
+    this.cdr.detectChanges();
 
-      if (diffuseTex) {
-        this.materialService.setBaseTextures({
-          diffuse: diffuseTex as THREE.Texture,
-          normal: normalTex as THREE.Texture | null,
-          roughness: roughnessTex,
-          opacity: opacityTex as THREE.Texture | null,
-          specular: specularTex as THREE.Texture | null
+    const loader = new GLTFLoader();
+    loader.load(
+      this.glbModelPath,
+      (gltf) => {
+        this.loadingProgress = 80;
+        this.loadingStep = 'Setting up GLB mesh...';
+        this.cdr.detectChanges();
+
+        // Find the first mesh in the GLB scene
+        let foundMesh: THREE.Mesh | null = null;
+        gltf.scene.traverse((child) => {
+          if ((child as THREE.Mesh).isMesh && !foundMesh) {
+            foundMesh = child as THREE.Mesh;
+          }
         });
-      }
 
-      const loader = new GLTFLoader();
-      loader.load(
-        this.glbModelPath,
-        (gltf) => {
-          this.loadingProgress = 80;
-          this.loadingStep = 'Setting up GLB mesh...';
-          this.cdr.detectChanges();
-
-          // Find the first mesh in the GLB scene
-          let foundMesh: THREE.Mesh | null = null;
-          gltf.scene.traverse((child) => {
-            if ((child as THREE.Mesh).isMesh && !foundMesh) {
-              foundMesh = child as THREE.Mesh;
-            }
-          });
-
-          if (!foundMesh) {
-            this.isLoading = false;
-            this.errorMessage = 'No mesh found in GLB file';
-            this.cdr.detectChanges();
-            return;
-          }
-
-          // Reuse the same FBX setup pipeline — it clones & centers the geometry
-          this.setupGarmentMesh(gltf.scene as unknown as THREE.Group);
-        },
-        (xhr) => {
-          if (xhr.lengthComputable && xhr.total > 0) {
-            this.loadingProgress = 45 + Math.round((xhr.loaded / xhr.total) * 35);
-            this.cdr.detectChanges();
-          }
-        },
-        (err) => {
-          console.error('GLB Load Error:', err);
+        if (!foundMesh) {
           this.isLoading = false;
-          this.errorMessage = `Failed to load GLB model: ${(err as unknown as Error).message || 'Check asset path'}`;
+          this.errorMessage = 'No mesh found in GLB file';
+          this.cdr.detectChanges();
+          return;
+        }
+
+        // Reuse the same FBX setup pipeline — it clones & centers the geometry
+        this.setupGarmentMesh(gltf.scene as unknown as THREE.Group);
+      },
+      (xhr) => {
+        if (xhr.lengthComputable && xhr.total > 0) {
+          this.loadingProgress = 45 + Math.round((xhr.loaded / xhr.total) * 35);
           this.cdr.detectChanges();
         }
-      );
-    });
+      },
+      (err) => {
+        console.error('GLB Load Error:', err);
+        this.isLoading = false;
+        this.errorMessage = `Failed to load GLB model: ${(err as unknown as Error).message || 'Check asset path'}`;
+        this.cdr.detectChanges();
+      }
+    );
   }
 
   /**
@@ -747,7 +730,8 @@ export class TshirtCustomizerComponent implements OnInit, AfterViewInit, OnDestr
           normal: normalTex,
           roughness: roughnessTex,
           opacity: null,
-          specular: metallicTex
+          specular: metallicTex,
+          usePresetNormal: false
         });
       }
 
@@ -827,10 +811,30 @@ export class TshirtCustomizerComponent implements OnInit, AfterViewInit, OnDestr
     // 1. Color
     this.materialService.setColor(this.config.colorHex);
 
-    // 2. Fabric Preset
+    // 2. Fabric Preset (and any custom material overrides)
     const preset = this.fabricPresets.find((p) => p.id === this.config.fabricPresetId) || this.fabricPresets[0];
     this.activePreset = preset;
-    this.materialService.applyFabricPreset(preset);
+    const presetNormal = this.materialService.usesPresetProceduralNormal()
+      ? this.textureService.generateProceduralWeaveNormal(preset.id)
+      : null;
+    this.materialService.applyFabricPreset(preset, presetNormal);
+
+    if (
+      this.config.fabricCustomRoughness !== undefined ||
+      this.config.fabricCustomSheen !== undefined ||
+      this.config.fabricCustomNormalScale !== undefined
+    ) {
+      this.materialService.updateFabricProperties({
+        roughness: this.config.fabricCustomRoughness,
+        sheen: this.config.fabricCustomSheen,
+        normalScale: this.config.fabricCustomNormalScale
+      });
+    }
+
+    this.printService.setFabricNormalMap(
+      this.materialService.getBaseNormalTexture(),
+      this.config.fabricCustomNormalScale ?? preset.normalScale
+    );
 
     // 3. Texture repeats & rotation
     this.materialService.updateFabricProperties({
@@ -898,8 +902,8 @@ export class TshirtCustomizerComponent implements OnInit, AfterViewInit, OnDestr
         {
           id: 'white-fabric',
           label: 'Clean White',
-          thumb: 'assets/t-shirt/textures/fabric-white.jpg',
-          url: 'assets/t-shirt/textures/fabric-white.jpg'
+          thumb: this.cleanWhiteSwatchThumb,
+          url: 'procedural://clean-white'
         },
         {
           id: 'hoodie-default',
@@ -926,8 +930,8 @@ export class TshirtCustomizerComponent implements OnInit, AfterViewInit, OnDestr
         {
           id: 'white-fabric',
           label: 'White Cotton',
-          thumb: 'assets/t-shirt/textures/fabric-white.jpg',
-          url: 'assets/t-shirt/textures/fabric-white.jpg'
+          thumb: this.cleanWhiteSwatchThumb,
+          url: 'procedural://clean-white'
         },
         {
           id: 'neon-waves',
@@ -955,40 +959,78 @@ export class TshirtCustomizerComponent implements OnInit, AfterViewInit, OnDestr
   // --- 2. Textures / Fabric Weaves ---
   selectFabricPreset(preset: FabricPreset): void {
     this.config.fabricPresetId = preset.id;
+    this.config.fabricCustomRoughness = undefined;
+    this.config.fabricCustomSheen = undefined;
+    this.config.fabricCustomNormalScale = undefined;
     this.activePreset = preset;
-    this.materialService.applyFabricPreset(preset);
+
+    const presetNormal = this.materialService.usesPresetProceduralNormal()
+      ? this.textureService.generateProceduralWeaveNormal(preset.id)
+      : null;
+    this.materialService.applyFabricPreset(preset, presetNormal);
+
     const normalTex = this.materialService.getBaseNormalTexture();
-    this.printService.setFabricNormalMap(normalTex);
+    this.printService.setFabricNormalMap(normalTex, preset.normalScale);
   }
 
   /** Switch the full-body diffuse texture from a swatch click */
   switchTexture(swatch: { id: string; label: string; thumb: string; url: string | null }): void {
     this.activeTextureId = swatch.id;
 
+    const isHoodieBaked = this.activeGarment === 'hoodie' && swatch.id === 'hoodie-default';
+    if (this.activeGarment === 'hoodie') {
+      const procNormal = this.textureService.generateProceduralWeaveNormal(this.activePreset.id);
+      this.materialService.setUseBakedGarmentMaps(isHoodieBaked, procNormal);
+      this.printService.setFabricNormalMap(
+        this.materialService.getBaseNormalTexture(),
+        this.config.fabricCustomNormalScale ?? this.activePreset.normalScale
+      );
+    }
+
     if (!swatch.url) {
-      // Solid color mode — clear diffuse map
+      // Solid color mode — clear diffuse map while preserving color, fabric preset, repeat & decals
       if (this.tshirtMesh && this.tshirtMesh.geometry?.userData['rawUV']) {
         this.tshirtMesh.geometry.attributes['uv'] = this.tshirtMesh.geometry.userData['rawUV'];
         this.tshirtMesh.geometry.attributes['uv'].needsUpdate = true;
       }
+      this.materialService.setColor(this.config.colorHex);
       this.materialService.setDiffuseTexture(null);
       return;
     }
 
-    const isAtlas = swatch.id === 'neon-waves' || swatch.id === 'hoodie-default' || (swatch.id === 'custom-upload' && this.customTextureMode === 'atlas');
+    if (swatch.id === 'white-fabric' || swatch.url === 'procedural://clean-white') {
+      if (this.tshirtMesh && this.tshirtMesh.geometry?.userData['rawUV']) {
+        this.tshirtMesh.geometry.attributes['uv'] = this.tshirtMesh.geometry.userData['rawUV'];
+        this.tshirtMesh.geometry.attributes['uv'].needsUpdate = true;
+      }
+      const whiteTex = this.textureService.getCleanWhiteTexture();
+      whiteTex.wrapS = THREE.RepeatWrapping;
+      whiteTex.wrapT = THREE.RepeatWrapping;
+      this.materialService.setColor(this.config.colorHex);
+      this.materialService.setDiffuseTexture(whiteTex);
+      return;
+    }
+
+    const isAtlas = swatch.id === 'neon-waves' || isHoodieBaked || (swatch.id === 'custom-upload' && this.customTextureMode === 'atlas');
 
     // Switch geometry UV attribute to match the texture format
     if (this.tshirtMesh && this.tshirtMesh.geometry) {
       const geom = this.tshirtMesh.geometry;
-      if (isAtlas && geom.userData['atlasUV']) {
+      if (isHoodieBaked && geom.userData['bakedUV']) {
+        geom.attributes['uv'] = geom.userData['bakedUV'];
+        geom.attributes['uv'].needsUpdate = true;
+        this.materialService.setColor(this.config.colorHex);
+      } else if (isAtlas && geom.userData['atlasUV']) {
         geom.attributes['uv'] = geom.userData['atlasUV'];
         geom.attributes['uv'].needsUpdate = true;
-        // Reset base color to pure white so vivid neon artwork renders at full natural brightness
-        this.config.colorHex = '#ffffff';
+        // Render full-artwork atlas at neutral white tint without overwriting user's stored colorHex
         this.materialService.setColor('#ffffff');
-      } else if (geom.userData['rawUV']) {
-        geom.attributes['uv'] = geom.userData['rawUV'];
-        geom.attributes['uv'].needsUpdate = true;
+      } else {
+        if (geom.userData['rawUV']) {
+          geom.attributes['uv'] = geom.userData['rawUV'];
+          geom.attributes['uv'].needsUpdate = true;
+        }
+        this.materialService.setColor(this.config.colorHex);
       }
     }
 
@@ -1000,6 +1042,10 @@ export class TshirtCustomizerComponent implements OnInit, AfterViewInit, OnDestr
         tex.wrapT = THREE.ClampToEdgeWrapping;
         tex.repeat.set(1, 1);
         tex.offset.set(0, 0);
+        tex.rotation = 0;
+      } else {
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
       }
       this.materialService.setDiffuseTexture(tex);
       return;
@@ -1017,12 +1063,15 @@ export class TshirtCustomizerComponent implements OnInit, AfterViewInit, OnDestr
           tex.wrapT = THREE.ClampToEdgeWrapping;
           tex.repeat.set(1, 1);
           tex.offset.set(0, 0);
+          tex.rotation = 0;
         } else {
           tex.wrapS = THREE.RepeatWrapping;
           tex.wrapT = THREE.RepeatWrapping;
         }
         this.loadedSwatchTextures.set(swatch.id, tex);
-        this.materialService.setDiffuseTexture(tex);
+        if (this.activeTextureId === swatch.id) {
+          this.materialService.setDiffuseTexture(tex);
+        }
       },
       undefined,
       (err) => console.warn('Texture swatch load failed:', err)
@@ -1055,6 +1104,7 @@ export class TshirtCustomizerComponent implements OnInit, AfterViewInit, OnDestr
     const input = event.target as HTMLInputElement;
     if (input.files && input.files[0]) {
       this.processTextureFile(input.files[0]);
+      input.value = '';
     }
   }
 
@@ -1066,20 +1116,67 @@ export class TshirtCustomizerComponent implements OnInit, AfterViewInit, OnDestr
     }
   }
 
+  dismissTextureUploadError(): void {
+    this.textureUploadError = null;
+  }
+
   private processTextureFile(file: File): void {
-    if (!file.type.startsWith('image/')) return;
+    this.textureUploadError = null;
+
+    const allowedMimeTypes = ['image/png', 'image/jpeg', 'image/webp'];
+    const hasValidMime = allowedMimeTypes.includes(file.type.toLowerCase());
+    const hasValidExt = /\.(png|jpe?g|webp)$/i.test(file.name);
+    if (!hasValidMime && !(file.type === '' && hasValidExt)) {
+      this.textureUploadError =
+        'Unsupported image format. Please upload a PNG, JPG, or WebP image (minimum 512 × 512 px; 1024 × 1024 px or higher recommended).';
+      this.cdr.detectChanges();
+      return;
+    }
 
     const reader = new FileReader();
+    reader.onerror = () => {
+      this.textureUploadError = 'Failed to read the image file. Please try another PNG, JPG, or WebP file.';
+      this.cdr.detectChanges();
+    };
     reader.onload = (e) => {
       const dataUrl = e.target?.result as string;
       const img = new Image();
+
+      img.onerror = () => {
+        this.textureUploadError =
+          'Could not decode the selected image. Ensure it is a valid, uncorrupted PNG, JPG, or WebP file.';
+        this.cdr.detectChanges();
+      };
+
       img.onload = () => {
-        // Auto-detect if image is a 16:9 sewing atlas (aspect > 1.4) or square/tileable pattern
-        const aspect = img.width && img.height ? img.width / img.height : 1.0;
+        const width = img.naturalWidth || img.width;
+        const height = img.naturalHeight || img.height;
+
+        if (!width || !height) {
+          this.textureUploadError = 'Could not determine image dimensions. Please upload a valid image.';
+          this.cdr.detectChanges();
+          return;
+        }
+
+        const MIN_TEX_DIMENSION = 512;
+        if (width < MIN_TEX_DIMENSION || height < MIN_TEX_DIMENSION) {
+          this.textureUploadError =
+            `Image resolution too low (${width} × ${height} px). Please upload an image with at least 512 × 512 pixels (1024 × 1024 or higher recommended) for better fabric quality.`;
+          this.cdr.detectChanges();
+          return;
+        }
+
+        // Auto-detect if image is a 16:9 sewing atlas (aspect > 1.35) or square/tileable pattern
+        const aspect = width / height;
         this.customTextureMode = aspect > 1.35 ? 'atlas' : 'tile';
 
         this.uploadedCustomTextureUrl = dataUrl;
         this.uploadedCustomTextureName = file.name;
+        this.uploadedCustomTextureDims = { width, height };
+        this.uploadedCustomTextureQualityLabel =
+          width >= 1024 && height >= 1024
+            ? `${width} × ${height} px • High Quality`
+            : `${width} × ${height} px • Accepted (1024 × 1024+ recommended)`;
 
         // Upsert custom swatch into textureSwatches list
         const customSwatch = {
@@ -1127,6 +1224,9 @@ export class TshirtCustomizerComponent implements OnInit, AfterViewInit, OnDestr
   removeCustomTexture(): void {
     this.uploadedCustomTextureUrl = null;
     this.uploadedCustomTextureName = '';
+    this.uploadedCustomTextureDims = null;
+    this.uploadedCustomTextureQualityLabel = '';
+    this.textureUploadError = null;
     this.loadedSwatchTextures.delete('custom-upload');
     this.textureSwatches = this.textureSwatches.filter((s) => s.id !== 'custom-upload');
 
@@ -1658,11 +1758,24 @@ export class TshirtCustomizerComponent implements OnInit, AfterViewInit, OnDestr
       decals: [],
       wireframe: false,
       clothPhysicsEnabled: true,
-      clothPhysicsIntensity: 1.0
+      clothPhysicsIntensity: 0.65,
+      windSpeed: 1.8,
+      windDirectionDeg: 45
     };
+    this.uploadedCustomTextureUrl = null;
+    this.uploadedCustomTextureName = '';
+    this.uploadedCustomTextureDims = null;
+    this.uploadedCustomTextureQualityLabel = '';
+    this.textureUploadError = null;
+    this.loadedSwatchTextures.delete('custom-upload');
+    this.updateTextureSwatchesForGarment();
     this.designService.removeAllDecals();
     this.activeDecalIndex = -1;
     this.applyAllCustomizations();
+    const whiteSwatch = this.textureSwatches.find((s) => s.id === 'white-fabric') || this.textureSwatches[0];
+    if (whiteSwatch) {
+      this.switchTexture(whiteSwatch);
+    }
     this.resetCamera();
   }
 

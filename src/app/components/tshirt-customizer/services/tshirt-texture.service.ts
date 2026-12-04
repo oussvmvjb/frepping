@@ -6,57 +6,62 @@ export const FABRIC_PRESETS: FabricPreset[] = [
   {
     id: 'cotton',
     name: 'Ring-Spun Cotton',
-    description: 'Soft, breathable everyday cotton with fine natural weave and soft sheen.',
-    roughness: 0.88,
-    sheen: 0.55,
-    sheenRoughness: 0.65,
-    sheenColor: '#e2e8f0',
-    normalScale: 0.85,
+    description: 'Clean, smooth everyday combed cotton with ultra-fine micro-weave and soft matte finish.',
+    roughness: 0.91,
+    sheen: 0.18,
+    sheenRoughness: 0.85,
+    sheenColor: '#ffffff',
+    specularIntensity: 0.08,
+    normalScale: 0.08,
     repeat: 1.0
   },
   {
     id: 'heavy-cotton',
     name: 'Heavyweight 240 GSM',
-    description: 'Structured streetwear drop with dense yarn, deeper crease definition and minimal luster.',
+    description: 'Structured streetwear jersey with dense yarn, minimal surface detail and deep matte drape.',
     roughness: 0.95,
-    sheen: 0.25,
-    sheenRoughness: 0.8,
-    sheenColor: '#cbd5e1',
-    normalScale: 1.25,
+    sheen: 0.12,
+    sheenRoughness: 0.9,
+    sheenColor: '#f8fafc',
+    specularIntensity: 0.05,
+    normalScale: 0.14,
     repeat: 1.0
   },
   {
     id: 'linen',
     name: 'Slub Linen Blend',
-    description: 'Textured luxury weave with natural organic cross-hatch fibers.',
-    roughness: 0.82,
-    sheen: 0.40,
-    sheenRoughness: 0.55,
-    sheenColor: '#f1f5f9',
-    normalScale: 1.45,
-    repeat: 1.5
+    description: 'Natural organic cross-hatch woven fibers with subtle textured slub character.',
+    roughness: 0.88,
+    sheen: 0.22,
+    sheenRoughness: 0.72,
+    sheenColor: '#f8fafc',
+    specularIntensity: 0.12,
+    normalScale: 0.28,
+    repeat: 1.2
   },
   {
     id: 'silk-blend',
     name: 'Silk-Lustre Modal',
-    description: 'High-drape luxury finish with radiant microfiber sheen and soft reflections.',
-    roughness: 0.52,
-    sheen: 0.92,
-    sheenRoughness: 0.35,
+    description: 'Ultra-smooth high-drape luxury finish with soft, realistic microfiber sheen.',
+    roughness: 0.56,
+    sheen: 0.78,
+    sheenRoughness: 0.38,
     sheenColor: '#ffffff',
-    normalScale: 0.65,
+    specularIntensity: 0.32,
+    normalScale: 0.04,
     repeat: 1.0
   },
   {
     id: 'tech-mesh',
     name: 'Athletic Cool-Dry',
-    description: 'Performance technical knit with micro-perforated airflow texture.',
-    roughness: 0.72,
-    sheen: 0.65,
-    sheenRoughness: 0.45,
-    sheenColor: '#e0e7ff',
-    normalScale: 1.6,
-    repeat: 2.0
+    description: 'Performance technical knit with subtle breathable micro-pique pattern.',
+    roughness: 0.74,
+    sheen: 0.38,
+    sheenRoughness: 0.55,
+    sheenColor: '#f1f5f9',
+    specularIntensity: 0.24,
+    normalScale: 0.26,
+    repeat: 1.4
   }
 ];
 
@@ -145,59 +150,148 @@ export class TshirtTextureService {
   }
 
   /**
-   * Generate procedural fabric micro-weave normal pattern for specialized presets
+   * Create and cache a pure solid-white (#FFFFFF) diffuse texture for clean cotton rendering
+   */
+  getCleanWhiteTexture(): THREE.CanvasTexture {
+    const cacheKey = 'procedural-clean-white';
+    const cached = this.loadedTextures.get(cacheKey);
+    if (cached && cached instanceof THREE.CanvasTexture) {
+      return cached;
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, 64, 64);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.center.set(0.5, 0.5);
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+
+    this.loadedTextures.set(cacheKey, tex);
+    return tex;
+  }
+
+  /**
+   * Generate and cache a seamless, periodic procedural fabric micro-weave normal map
    */
   generateProceduralWeaveNormal(presetId: string): THREE.CanvasTexture {
-    const canvas = document.createElement('canvas');
-    canvas.width = 512;
-    canvas.height = 512;
-    const ctx = canvas.getContext('2d')!;
+    const cacheKey = `procedural-normal:${presetId}`;
+    const cached = this.loadedTextures.get(cacheKey);
+    if (cached && cached instanceof THREE.CanvasTexture) {
+      return cached;
+    }
 
-    const imgData = ctx.createImageData(512, 512);
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    const imgData = ctx.createImageData(size, size);
     const data = imgData.data;
 
-    for (let y = 0; y < 512; y++) {
-      for (let x = 0; x < 512; x++) {
-        const idx = (y * 512 + x) * 4;
+    // Precompute seamless periodic heightfield h(x, y) using integer cycles over [0, 2*PI)
+    const heightField = new Float32Array(size * size);
+    const twoPi = Math.PI * 2;
 
-        let nx = 0.5;
-        let ny = 0.5;
-        let nz = 1.0;
+    for (let y = 0; y < size; y++) {
+      const v = (y / size) * twoPi;
+      for (let x = 0; x < size; x++) {
+        const u = (x / size) * twoPi;
+        let h = 0;
 
         if (presetId === 'linen') {
-          // Cross-hatch slub linen fibers
-          const waveX = Math.sin(x * 0.4) * Math.cos(y * 0.08);
-          const waveY = Math.cos(y * 0.4) * Math.sin(x * 0.08);
-          nx = 0.5 + waveX * 0.25;
-          ny = 0.5 + waveY * 0.25;
+          // Natural slubbed warp & weft plain weave with organic thread thickness variation
+          const slubU = 1.0 + 0.22 * Math.sin(u * 2 + Math.cos(v * 3));
+          const slubV = 1.0 + 0.22 * Math.cos(v * 2 + Math.sin(u * 3));
+          const warp = Math.sin(u * 10) * slubU;
+          const weft = Math.sin(v * 10) * slubV;
+          const overUnder = Math.sin(u * 10) * Math.sin(v * 10) * 0.45;
+          h = (warp + weft) * 0.45 + overUnder;
         } else if (presetId === 'tech-mesh') {
-          // Honeycomb / micro-perforation mesh
-          const gridX = (x % 16) - 8;
-          const gridY = (y % 16) - 8;
-          const dist = Math.sqrt(gridX * gridX + gridY * gridY);
-          const bump = dist < 5 ? -0.35 : 0.15;
-          nx = 0.5 + (gridX / 8) * bump * 0.3;
-          ny = 0.5 + (gridY / 8) * bump * 0.3;
+          // Clean staggered micro-pique / athletic knit dimples
+          const a = Math.cos(u * 12) * Math.cos(v * 12);
+          const b = Math.cos((u + Math.PI / 12) * 12) * Math.cos((v + Math.PI / 12) * 12);
+          h = Math.max(a, b * 0.85) * 0.75;
+        } else if (presetId === 'heavy-cotton') {
+          // Denser structured jersey knit
+          const wale = Math.cos(u * 12);
+          const course = Math.cos(v * 12 + 0.45 * Math.cos(u * 12));
+          h = (wale * 0.4 + course * 0.6) * 0.55;
+        } else if (presetId === 'silk-blend') {
+          // Ultra-fine satin/modal diagonal twill
+          const satin = Math.sin(u * 20 + v * 10) * 0.28 + Math.cos(v * 20) * 0.12;
+          h = satin;
         } else {
-          // Fine twill / cotton jersey diagonal weave
-          const twill = Math.sin((x + y * 1.5) * 0.6);
-          nx = 0.5 + twill * 0.15;
-          ny = 0.5 - twill * 0.15;
+          // Ring-spun cotton: fine single-jersey micro-knit
+          const wale = Math.cos(u * 16);
+          const course = Math.cos(v * 16 + 0.35 * Math.cos(u * 16));
+          h = (wale * 0.35 + course * 0.65) * 0.38;
         }
 
-        data[idx] = Math.round(nx * 255);
-        data[idx + 1] = Math.round(ny * 255);
-        data[idx + 2] = Math.round(nz * 255);
+        heightField[y * size + x] = h;
+      }
+    }
+
+    const strength = 1.35;
+    for (let y = 0; y < size; y++) {
+      const ym = (y - 1 + size) % size;
+      const yp = (y + 1) % size;
+      for (let x = 0; x < size; x++) {
+        const xm = (x - 1 + size) % size;
+        const xp = (x + 1) % size;
+
+        const dX = (heightField[y * size + xp] - heightField[y * size + xm]) * strength;
+        const dY = (heightField[yp * size + x] - heightField[ym * size + x]) * strength;
+
+        let nx = -dX;
+        let ny = -dY;
+        let nz = 1.0;
+        const invLen = 1.0 / Math.sqrt(nx * nx + ny * ny + nz * nz);
+        nx *= invLen;
+        ny *= invLen;
+        nz *= invLen;
+
+        const idx = (y * size + x) * 4;
+        data[idx] = Math.round((nx * 0.5 + 0.5) * 255);
+        data[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+        data[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
         data[idx + 3] = 255;
       }
     }
 
     ctx.putImageData(imgData, 0, 0);
     const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.NoColorSpace;
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(8, 8);
+    tex.center.set(0.5, 0.5);
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.anisotropy = 4;
+
+    const baseRepeatMap: Record<string, number> = {
+      'cotton': 18,
+      'heavy-cotton': 14,
+      'linen': 12,
+      'silk-blend': 22,
+      'tech-mesh': 15
+    };
+    const baseRepeat = baseRepeatMap[presetId] ?? 18;
+    tex.userData['baseRepeat'] = baseRepeat;
+    tex.repeat.set(baseRepeat, baseRepeat);
     tex.needsUpdate = true;
+
+    this.loadedTextures.set(cacheKey, tex);
     return tex;
   }
 
@@ -269,6 +363,145 @@ export class TshirtTextureService {
     }
 
     return new THREE.BufferAttribute(atlasData, 2);
+  }
+
+  /**
+   * Builds clean, continuous, distortion-free UV channels (rawUV for repeating fabric patterns,
+   * atlasUV for 16:9 sewing atlases) for the sculpted Hoodie GLB mesh while preserving its
+   * original fragmented UV attribute as userData['bakedUV'] for Original Fleece mode.
+   * Seam vertices are selectively split so patterns never wrap or stretch across islands.
+   */
+  prepareHoodieGeometry(sourceGeom: THREE.BufferGeometry): THREE.BufferGeometry {
+    const pos = sourceGeom.attributes['position'] as THREE.BufferAttribute;
+    const norm = sourceGeom.attributes['normal'] as THREE.BufferAttribute;
+    const origUV = sourceGeom.attributes['uv'] as THREE.BufferAttribute;
+    if (!pos || !origUV) return sourceGeom;
+
+    const indexAttr = sourceGeom.index;
+    const triCount = indexAttr ? Math.floor(indexAttr.count / 3) : Math.floor(pos.count / 3);
+
+    const newPos: number[] = [];
+    const newNorm: number[] = [];
+    const newBakedUV: number[] = [];
+    const newRawUV: number[] = [];
+    const newAtlasUV: number[] = [];
+    const newIndices: number[] = [];
+
+    const vertCache = new Map<string, number>();
+
+    const zMidAt = (x: number, y: number): number => {
+      if (y > 0.56) return -0.048;
+      const sleeveBlend = Math.min(1, Math.max(0, (Math.abs(x) - 0.35) / 0.2));
+      return 0.046 * (1 - sleeveBlend) + 0.087 * sleeveBlend;
+    };
+
+    const getCornerUVs = (
+      x: number,
+      y: number,
+      z: number,
+      isFront: boolean,
+      zone: number // 0=front, 1=back, 2=lsleeve, 3=rsleeve
+    ): [number, number, number, number] => {
+      // 1. Continuous Front/Back arc-length tileable UVs (consistent world-space scale)
+      const zm = zMidAt(x, y);
+      const sSign = x / Math.sqrt(x * x + 0.04);
+      const arc = isFront ? Math.max(0, 0.22 - (z - zm)) : Math.max(0, 0.22 - (zm - z));
+      const uWorld = x + 0.55 * sSign * arc;
+      const rawU = isFront ? 0.5 + uWorld * 0.55 : 0.5 - uWorld * 0.55;
+      const rawV = (y + 0.91) * 0.55;
+
+      // 2. 16:9 Sewing-Atlas UVs mapped cleanly to front, back, left sleeve, right sleeve
+      let atlasU = 0.5;
+      let atlasV = 0.5;
+
+      if (zone === 2) {
+        // Left Sleeve
+        const nx = THREE.MathUtils.clamp((x - -0.821) / (-0.36 - -0.821), 0, 1);
+        const ny = THREE.MathUtils.clamp((y - -0.91) / (0.56 - -0.91), 0, 1);
+        atlasU = 0.015 + nx * (0.125 - 0.015);
+        atlasV = 0.05 + ny * (0.94 - 0.05);
+      } else if (zone === 3) {
+        // Right Sleeve
+        const nx = THREE.MathUtils.clamp((x - 0.36) / (0.821 - 0.36), 0, 1);
+        const ny = THREE.MathUtils.clamp((y - -0.91) / (0.56 - -0.91), 0, 1);
+        atlasU = 0.875 + nx * (0.985 - 0.875);
+        atlasV = 0.05 + ny * (0.94 - 0.05);
+      } else if (zone === 0) {
+        // Front Body + Hood Front
+        const nx = THREE.MathUtils.clamp((x - -0.48) / 0.96, 0, 1);
+        const ny = THREE.MathUtils.clamp((y - -0.91) / 1.82, 0, 1);
+        atlasU = 0.11 + nx * (0.49 - 0.11);
+        atlasV = 0.03 + ny * (0.96 - 0.03);
+      } else {
+        // Back Body + Hood Back
+        const nx = THREE.MathUtils.clamp((-x - -0.48) / 0.96, 0, 1);
+        const ny = THREE.MathUtils.clamp((y - -0.91) / 1.82, 0, 1);
+        atlasU = 0.53 + nx * (0.9 - 0.53);
+        atlasV = 0.03 + ny * (0.88 - 0.03);
+      }
+
+      return [rawU, rawV, atlasU, atlasV];
+    };
+
+    for (let t = 0; t < triCount; t++) {
+      const ia = indexAttr ? indexAttr.getX(t * 3) : t * 3;
+      const ib = indexAttr ? indexAttr.getX(t * 3 + 1) : t * 3 + 1;
+      const ic = indexAttr ? indexAttr.getX(t * 3 + 2) : t * 3 + 2;
+
+      const mx = (pos.getX(ia) + pos.getX(ib) + pos.getX(ic)) / 3;
+      const my = (pos.getY(ia) + pos.getY(ib) + pos.getY(ic)) / 3;
+      const mz = (pos.getZ(ia) + pos.getZ(ib) + pos.getZ(ic)) / 3;
+
+      const isFront = mz >= zMidAt(mx, my);
+      const sleeveThresh = my < 0.56 ? 0.48 - Math.max(0, (my + 0.9) / 1.46) * 0.12 : 99;
+      let zone = isFront ? 0 : 1;
+      if (mx < -sleeveThresh) zone = 2;
+      else if (mx > sleeveThresh) zone = 3;
+
+      const corners = [ia, ib, ic];
+      for (const vIdx of corners) {
+        const key = `${vIdx}_${isFront ? 1 : 0}_${zone}`;
+        let mappedIdx = vertCache.get(key);
+        if (mappedIdx === undefined) {
+          const x = pos.getX(vIdx);
+          const y = pos.getY(vIdx);
+          const z = pos.getZ(vIdx);
+
+          newPos.push(x, y, z);
+          if (norm) {
+            newNorm.push(norm.getX(vIdx), norm.getY(vIdx), norm.getZ(vIdx));
+          } else {
+            newNorm.push(0, 0, 1);
+          }
+          newBakedUV.push(origUV.getX(vIdx), origUV.getY(vIdx));
+
+          const [rawU, rawV, atlasU, atlasV] = getCornerUVs(x, y, z, isFront, zone);
+          newRawUV.push(rawU, rawV);
+          newAtlasUV.push(atlasU, atlasV);
+
+          mappedIdx = newPos.length / 3 - 1;
+          vertCache.set(key, mappedIdx);
+        }
+        newIndices.push(mappedIdx);
+      }
+    }
+
+    const outGeom = new THREE.BufferGeometry();
+    outGeom.setAttribute('position', new THREE.Float32BufferAttribute(newPos, 3));
+    outGeom.setAttribute('normal', new THREE.Float32BufferAttribute(newNorm, 3));
+    const bakedAttr = new THREE.Float32BufferAttribute(newBakedUV, 2);
+    const rawAttr = new THREE.Float32BufferAttribute(newRawUV, 2);
+    const atlasAttr = new THREE.Float32BufferAttribute(newAtlasUV, 2);
+
+    outGeom.setAttribute('uv', rawAttr);
+    outGeom.setIndex(newIndices);
+    outGeom.userData['bakedUV'] = bakedAttr;
+    outGeom.userData['rawUV'] = rawAttr;
+    outGeom.userData['atlasUV'] = atlasAttr;
+    outGeom.computeBoundingBox();
+    outGeom.computeBoundingSphere();
+
+    return outGeom;
   }
 
   dispose(): void {

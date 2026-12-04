@@ -12,8 +12,13 @@ export class TshirtMaterialService {
     normal: null as THREE.Texture | null,
     roughness: null as THREE.Texture | null,
     opacity: null as THREE.Texture | null,
-    specular: null as THREE.Texture | null
+    specular: null as THREE.Texture | null,
+    usePresetNormal: true
   };
+  private activeNormalMap: THREE.Texture | null = null;
+  private activePresetRepeat = 1.0;
+  private currentTextureRepeat = 1.0;
+  private currentTextureRotation = 0;
 
   public customUniforms = {
     uTime: { value: 0 },
@@ -63,18 +68,24 @@ export class TshirtMaterialService {
     roughness: THREE.Texture | null;
     opacity: THREE.Texture | null;
     specular: THREE.Texture | null;
+    usePresetNormal?: boolean;
   }): void {
-    this.baseTextures = textures as any;
+    this.baseTextures = {
+      ...textures,
+      usePresetNormal: textures.usePresetNormal ?? true
+    };
+    this.activeNormalMap = textures.normal;
   }
 
   /**
-   * Create realistic PBR materials for FBX mesh groups
+   * Create realistic PBR materials for FBX/GLB mesh groups
    */
   createMaterialsForMesh(mesh: THREE.Mesh, initialColor = '#ffffff'): THREE.MeshPhysicalMaterial[] {
     this.disposeMaterials();
 
     const existingMats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     const newMaterials: THREE.MeshPhysicalMaterial[] = [];
+    const hasOpacityMap = Boolean(this.baseTextures.opacity);
 
     existingMats.forEach((oldMat, index) => {
       const matName = oldMat?.name || `Tshirt_Material_${index}`;
@@ -82,22 +93,22 @@ export class TshirtMaterialService {
       const physicalMat = new THREE.MeshPhysicalMaterial({
         name: matName,
         color: new THREE.Color(initialColor),
-        map: this.baseTextures.diffuse, // Default white fabric texture
-        normalMap: this.baseTextures.normal,
-        normalScale: new THREE.Vector2(0.85, 0.85),
+        map: this.baseTextures.diffuse,
+        normalMap: this.activeNormalMap ?? this.baseTextures.normal,
+        normalScale: new THREE.Vector2(0.08, 0.08),
         roughnessMap: this.baseTextures.roughness,
-        roughness: 0.88,
+        roughness: 0.91,
         metalness: 0.0,
         specularIntensityMap: this.baseTextures.specular,
-        specularIntensity: 0.45,
+        specularIntensity: 0.08,
         alphaMap: this.baseTextures.opacity,
-        transparent: true,
-        alphaTest: 0.02,
+        transparent: hasOpacityMap,
+        alphaTest: hasOpacityMap ? 0.02 : 0,
         depthWrite: true,
         side: THREE.DoubleSide,
-        sheen: 0.55,
-        sheenRoughness: 0.65,
-        sheenColor: new THREE.Color(0xdde3ed),
+        sheen: 0.18,
+        sheenRoughness: 0.85,
+        sheenColor: new THREE.Color('#ffffff'),
         wireframe: false
       });
 
@@ -122,15 +133,32 @@ export class TshirtMaterialService {
   }
 
   /**
-   * Apply fabric preset parameters
+   * Apply fabric preset parameters and optional preset-specific normal map
    */
-  applyFabricPreset(preset: FabricPreset): void {
+  applyFabricPreset(preset: FabricPreset, presetNormalMap?: THREE.Texture | null): void {
+    this.activePresetRepeat = preset.repeat || 1.0;
+
+    if (this.baseTextures.usePresetNormal && presetNormalMap) {
+      this.activeNormalMap = presetNormalMap;
+    }
+
+    const targetNormalMap = this.baseTextures.usePresetNormal
+      ? (presetNormalMap ?? this.activeNormalMap ?? this.baseTextures.normal)
+      : this.baseTextures.normal;
+
     for (const mat of this.materials) {
       mat.roughness = preset.roughness;
       mat.sheen = preset.sheen;
       mat.sheenRoughness = preset.sheenRoughness;
       mat.sheenColor = new THREE.Color(preset.sheenColor);
+      mat.specularIntensity = preset.specularIntensity ?? 0.08;
       mat.normalScale = new THREE.Vector2(preset.normalScale, preset.normalScale);
+
+      if (targetNormalMap) {
+        mat.normalMap = targetNormalMap;
+        this.applyNormalMapTransform(targetNormalMap);
+      }
+
       mat.needsUpdate = true;
     }
   }
@@ -146,6 +174,15 @@ export class TshirtMaterialService {
     repeat?: number;
     rotation?: number;
   }): void {
+    if (params.repeat !== undefined) {
+      this.currentTextureRepeat = params.repeat;
+    }
+    if (params.rotation !== undefined) {
+      this.currentTextureRotation = params.rotation;
+    }
+
+    const rotRad = THREE.MathUtils.degToRad(this.currentTextureRotation);
+
     for (const mat of this.materials) {
       if (params.roughness !== undefined) mat.roughness = params.roughness;
       if (params.sheen !== undefined) mat.sheen = params.sheen;
@@ -157,17 +194,34 @@ export class TshirtMaterialService {
       if (params.repeat !== undefined) {
         if (mat.map && mat.map.wrapS === THREE.RepeatWrapping) {
           mat.map.repeat.set(params.repeat, params.repeat);
+          mat.map.needsUpdate = true;
         }
-        if (mat.normalMap) mat.normalMap.repeat.set(params.repeat, params.repeat);
+        if (mat.normalMap) {
+          this.applyNormalMapTransform(mat.normalMap);
+        }
       }
       if (params.rotation !== undefined) {
         if (mat.map && mat.map.wrapS === THREE.RepeatWrapping) {
-          mat.map.rotation = THREE.MathUtils.degToRad(params.rotation);
+          mat.map.center.set(0.5, 0.5);
+          mat.map.rotation = rotRad;
+          mat.map.needsUpdate = true;
         }
-        if (mat.normalMap) mat.normalMap.rotation = THREE.MathUtils.degToRad(params.rotation);
+        if (mat.normalMap) {
+          this.applyNormalMapTransform(mat.normalMap);
+        }
       }
       mat.needsUpdate = true;
     }
+  }
+
+  private applyNormalMapTransform(normalMap: THREE.Texture): void {
+    if (normalMap.wrapS !== THREE.RepeatWrapping) return;
+    const baseRepeat = (normalMap.userData?.['baseRepeat'] as number | undefined) ?? 1;
+    const repeatVal = baseRepeat * this.activePresetRepeat * this.currentTextureRepeat;
+    normalMap.repeat.set(repeatVal, repeatVal);
+    normalMap.center.set(0.5, 0.5);
+    normalMap.rotation = THREE.MathUtils.degToRad(this.currentTextureRotation);
+    normalMap.needsUpdate = true;
   }
 
   /**
@@ -276,6 +330,12 @@ export class TshirtMaterialService {
    * Pass null to clear and revert to a solid color.
    */
   setDiffuseTexture(tex: THREE.Texture | null): void {
+    if (tex && tex.wrapS === THREE.RepeatWrapping) {
+      tex.repeat.set(this.currentTextureRepeat, this.currentTextureRepeat);
+      tex.center.set(0.5, 0.5);
+      tex.rotation = THREE.MathUtils.degToRad(this.currentTextureRotation);
+      tex.needsUpdate = true;
+    }
     for (const mat of this.materials) {
       mat.map = tex;
       mat.needsUpdate = true;
@@ -283,7 +343,44 @@ export class TshirtMaterialService {
   }
 
   getBaseNormalTexture(): THREE.Texture | null {
-    return this.baseTextures.normal;
+    return this.activeNormalMap ?? this.baseTextures.normal;
+  }
+
+  usesPresetProceduralNormal(): boolean {
+    return this.baseTextures.usePresetNormal;
+  }
+
+  /**
+   * Toggle between garment-specific baked PBR maps (e.g. Hoodie Original Fleece)
+   * and clean procedural fabric preset maps (for Clean White, Solid Color, or custom patterns).
+   */
+  setUseBakedGarmentMaps(useBaked: boolean, fallbackNormal?: THREE.Texture | null): void {
+    this.baseTextures.usePresetNormal = !useBaked;
+
+    if (!useBaked && fallbackNormal) {
+      this.activeNormalMap = fallbackNormal;
+    }
+
+    for (const mat of this.materials) {
+      if (useBaked) {
+        mat.normalMap = this.baseTextures.normal;
+        mat.roughnessMap = this.baseTextures.roughness;
+        mat.specularIntensityMap = this.baseTextures.specular;
+        if (mat.normalMap) {
+          mat.normalMap.repeat.set(1, 1);
+          mat.normalMap.rotation = 0;
+          mat.normalMap.needsUpdate = true;
+        }
+      } else {
+        mat.normalMap = fallbackNormal ?? this.activeNormalMap;
+        mat.roughnessMap = null;
+        mat.specularIntensityMap = null;
+        if (mat.normalMap) {
+          this.applyNormalMapTransform(mat.normalMap);
+        }
+      }
+      mat.needsUpdate = true;
+    }
   }
 
   getMaterials(): THREE.MeshPhysicalMaterial[] {
